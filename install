@@ -1,32 +1,38 @@
 #!/usr/bin/env bash
 
 # Created by pinkSakoora (https://github.com/pinkSakoora)
-# Last changed: 05/07/26
+# Last changed: 28/11/26
 
-export S_PATH="$(dirname "$(readlink -f "$0")")"
-S_HYPRPATH="$HOME"/.config/hypr
+S_PATH="$(dirname "$(readlink -f "$0")")"
+S_HYPRPATH="$HOME/.config/hypr"
+S_FLAGLIST="$HOME/.local/state/sakoora.hyprlock/flaglist"
+
 NUM_STYLES=2
-source "$S_PATH"/flaglist
 
-# The flow is as follows:
-# Check for dependencies (hyprlock, hyprland, imagemagick, grim, bluez-utils (for bluetoothctl), NetworkManager, playerctl)
-# Install when needed, send Ok otherwise
-# Check if hyprland is running (PRINTENV)
-# Select style(s) to install
-# Run the size selection and file creation
-# Move the required scripts
-# Post install messages
+mkdir -p "$HOME/.local/state/sakoora.hyprlock"
+if [ ! -f "$S_FLAGLIST" ]; then
+	printf "S_DEPS=0\nS_MOVED=0\n" > "$S_FLAGLIST"
+fi
+
+source "$S_FLAGLIST"
 
 ok() { echo "✔ " "$@"; }
 cross() { echo "✖ " "$@"; }
-part_done() { sed -i "s/$1=0/$1=1/" "$S_PATH/flaglist"; }
+part_done() { 
+	if [ "$2" = "u" ]; then
+		sed -i "s/$1=1/$1=0/" "$S_FLAGLIST"
+	else
+		sed -i "s/$1=0/$1=1/" "$S_FLAGLIST"
+	fi
+	source "$S_FLAGLIST"
+}
 
 confirm() {
-	local response default=${2:-"Y"}					# default is Y if no argument sent
-	[ "$default" = "Y" ] && local responsebox="[Y/n]"	# Set responsebox to [Y/n] if no prompt
+	local response default=${2:-"Y"}
+	[ "$default" = "Y" ] && local responsebox="[Y/n]"	
 	while true; do
-		read -rp "$1 ${responsebox:-'[y/N]'}: " response	# If responsebox wasn't set then respbox is [y/N]
-		response="${response:-$default}"					# If response wasn't input then it's default
+		read -rp "$1 ${responsebox:-'[y/N]'}: " response	
+		response="${response:-$default}"
 		case $response in
 			[Yy]* ) return 0;;
 			[Nn]* ) return 1;;
@@ -35,15 +41,9 @@ confirm() {
 	done
 }
 
-execute() {
-	"$@"
-	exitcode=${PIPESTATUS[0]}
-	return "$exitcode"
-}
-
 command_fail(){
 	case "$1" in
-		1 ) cross "Failed to install dependencies. Pacman exit code: $exitcode";;
+		1 ) cross "Failed to install dependencies. Pacman exit code: $2";;
 		2 ) cross "Could not find $S_HYPRPATH. [S_HYPRPATH not found: $1]";;
 		3 ) cross "Hyprland is currently not running, launch Hyprland to continue. [Hyprland not running: $1]";;
 		4 ) cross "Exiting installer on user prompt. [Package installation abort: $1]";;
@@ -51,7 +51,7 @@ command_fail(){
 		6 ) cross "Style script (at $S_PATH/style-$style) does not exist or is not executable. [File error: $1]";;
 		7 ) cross "Style script (at $S_PATH/style-$style) encountered an error during execution. [Execution error: $1]";;
 		8 ) cross "Failed to create directory. Permission denied or path invalid. [Filesystem error: $1]";;
-		9 | 10 ) cross "Failed to move files. Source missing or permission denied. [Filesystem error: $1]";;
+		9 | 10 | 12 ) cross "Failed to move files. Source missing or permission denied. [Filesystem error: $1]";;
 		11 ) cross "Could not create symlink for default style (style-$default_style)";;
 	esac
 	exit "$1"
@@ -63,16 +63,6 @@ show_progress() {
 		cross "Dependencies not installed."
 	else
 		ok "Dependencies installed."
-	fi
-	if [ "$S_SETUP" -eq 0 ]; then
-		cross "Hyprlock configuration not set up."
-	else
-		ok "Hyprlock configuration set up."
-	fi
-	if [ "$S_DEFAULT" -eq 0 ]; then
-		cross "Default style not selected."
-	else
-		ok "Default style selected."
 	fi
 	if [ "$S_MOVED" -eq 0 ]; then
 		cross "Hyprlock configuration and scripts not moved."
@@ -86,7 +76,7 @@ check_deps() {
 	not_installed=()
 	echo "Checking for dependencies..."
 	for dep in "${deps[@]}"; do
-		if pacman -Q | grep -q "$dep"; then
+		if pacman -Qq | grep -qx "$dep"; then
 			ok "$dep"
 		else
 			cross "$dep"
@@ -103,7 +93,7 @@ install_deps() {
 	fi
 	echo -en "The following packages need to be installed before proceeding:\n ${not_installed[*]}"
 	if confirm "Proceed?"; then
-		execute sudo pacman -Syu --noconfirm --noprogressbar "${not_installed[*]}" || command_fail 1
+		sudo pacman -Syu --noconfirm "${not_installed[@]}" || command_fail 1 "$?"
 	else
 		command_fail 4
 	fi
@@ -122,34 +112,46 @@ setup_hyprlock() {
 	pp=$((pw/12))
 
 	while true; do
+		styles=()
 		read -rp "Select styles to set up (available: $NUM_STYLES, default: all): (eg: \"1 2 3\", \"2-4\") " input
-		input=${input:="1-$NUM_STYLES"}
+		input=${input:-"1-$NUM_STYLES"}
 		for part in $input; do
 			if [[ $part =~ ^([0-9]+)-([0-9]+)$ ]]; then
 				first=${BASH_REMATCH[1]}
 				last=${BASH_REMATCH[2]}
 				if (( first < 1 || last > NUM_STYLES || first > last )); then
 					echo "Invalid input. $part is out of bounds (1-$NUM_STYLES)."
-					break
+					continue 2
 				fi
 				for (( n=first; n<=last; n++ )); do
-					styles+=("$n")
+					[[ " ${styles[*]} " != *" $n "* ]] && styles+=("$n")
 				done
 			elif [[ $part =~ ^[0-9]+$ ]]; then
 				if (( part >= 1 && part <= NUM_STYLES )); then
 					styles+=("$part")
 				else
 					echo "Invalid input. $part is out of bounds (1-$NUM_STYLES)."
-					break
+					continue 2
 				fi
+			else
+				 echo "Invalid input: $part"
+				 continue 2
 			fi
 		done
 		if [ ${#styles[@]} -gt 0 ]; then
 			break	
 		fi
 	done
+}
 
-	part_done "S_SETUP"
+staging() {
+	export S_TEMP="$(mktemp -d)"
+	trap 'rm -rf "$S_TEMP"' EXIT INT TERM
+
+	cp -r "$S_PATH/to_move/sakoora.hyprlock" "$S_TEMP/"
+	for style in "${styles[@]}"; do
+		cp -r "$S_PATH/styles/style-$style" "$S_TEMP/sakoora.hyprlock/"
+	done
 }
 
 default_selection() {
@@ -165,7 +167,7 @@ default_selection() {
 	else
 		while true; do
 			read -rp "Select default style: ${styles[*]} " default_style
-			if [[ " ${styles[*]} " =~ $default_style ]] && [[ -n "$default_style" ]]; then
+			if [[ " ${styles[*]} " == *" $default_style "* ]] && [[ -n "$default_style" ]]; then
 				break
 			else
 				echo "Invalid input."
@@ -174,38 +176,37 @@ default_selection() {
 	fi
 	
 	echo "Setting style-$default_style as default."
-	ln -sf "$S_HYPRPATH/sakoora.hyprlock/style-$default_style/hyprlock.conf" "$S_PATH/to_move/sakoora.hyprlock/current_style.conf" || command_fail 11
-
-	part_done "S_DEFAULT"
+	ln -sf "$S_HYPRPATH/sakoora.hyprlock/style-$default_style/hyprlock.conf" "$S_TEMP/sakoora.hyprlock/current_style.conf" || command_fail 11
 }
 
 move_files() {
-	S_LOCK="$S_HYPRPATH"/hyprlock.conf
+	S_LOCK="$S_HYPRPATH/hyprlock.conf"
 	S_SOURCE="source = $S_HYPRPATH/sakoora.hyprlock/current_style.conf"
+	S_FONTS="$HOME/.local/share/fonts/ttf"
+	S_SUFFIX="-pre-sakoora-$(date +%Y%m%d_%H%M%S)"
 
-	mkdir -p "$HOME"/.local/share/fonts/ttf || command_fail 8
-	mv -b "$S_PATH"/to_move/*.ttf "$HOME"/.local/share/fonts/ttf/ || command_fail 9
-	ok "Moved fonts to $HOME/.local/share/fonts/ttf/"
-	if [ -d "$S_HYPRPATH" ]; then
-		for file in "$S_PATH"/to_move/*; do
-			mv -b --suffix="-pre-sakoora" "$file" "$S_HYPRPATH" || command_fail 10
-			ok "$file moved to $S_HYPRPATH"
-		done
-		if [ -L "$S_LOCK" ]; then
-			echo "$S_LOCK is currently a symlink."
-			mv "$S_LOCK" "$S_LOCK-pre-sakoora"
-			echo -e "\n# sakoora.hyprlock\n$S_SOURCE" > "$S_LOCK"
-			ok "Replaced symlink with config (at $S_LOCK). Old symlink stored at $S_LOCK-pre-sakoora."
-		elif [ -f "$S_LOCK" ]; then
-			mv "$S_LOCK" "$S_LOCK-pre-sakoora"
-			echo -e "\n# sakoora.hyprlock\n$S_SOURCE" > "$S_LOCK"
-			ok "Replaced hyprlock.conf. Old config stored at $S_LOCK-pre-sakoora."
-		else
-			echo -e "# sakoora.hyprlock\n$S_SOURCE" > "$S_LOCK"
-			ok "Created hyprlock config file at $S_LOCK"
-		fi
-	else
+	mkdir -p "$S_FONTS" || command_fail 8
+	cp -f "$S_PATH/to_move/"*.ttf "$S_FONTS/" || command_fail 9
+	ok "Copied fonts to $S_FONTS"
+	
+	if [ ! -d "$S_HYPRPATH" ]; then
 		command_fail 2
+	fi
+
+	if [ -d "$S_HYPRPATH/sakoora.hyprlock" ]; then
+		mv "$S_HYPRPATH/sakoora.hyprlock" "$S_HYPRPATH/sakoora.hyprlock${S_SUFFIX}" || command_fail 12
+	fi
+
+	mv "$S_TEMP/sakoora.hyprlock" "$S_HYPRPATH/" || command_fail 10
+	ok "sakoora.hyprlock installed to $S_HYPRPATH"
+
+	if [ -L "$S_LOCK" ] || [ -f "$S_LOCK" ]; then
+		mv "$S_LOCK" "${S_LOCK}${S_SUFFIX}"
+		echo -e "\n# sakoora.hyprlock\n$S_SOURCE" > "$S_LOCK"
+		ok "Replaced hyprlock.conf. Old config stored at ${S_LOCK}${S_SUFFIX}."
+	else
+		echo -e "# sakoora.hyprlock\n$S_SOURCE" > "$S_LOCK"
+		ok "Created hyprlock config file at $S_LOCK"
 	fi
 
 	part_done "S_MOVED"
@@ -213,23 +214,26 @@ move_files() {
 
 clear
 show_progress
-if [ "$((S_DEPS+S_SETUP+S_DEFAULT+S_MOVED))" -eq 4 ]; then
+if [ "$((S_DEPS+S_MOVED))" -eq 2 ]; then
 	echo "Installation has already been completed!"
-	exit
-elif ! confirm "Proceed with installation?"; then
-	command_fail 5
+fi
+if ! confirm "Proceed with installation?"; then
+	if confirm "Reset installation progress?" "N"; then
+		part_done "S_DEPS" "u"
+		part_done "S_MOVED" "u"
+		echo "Progress reset."
+	else
+		command_fail 5
+	fi
 fi
 if [ "$S_DEPS" -eq 0 ]; then
 	check_deps
 	install_deps
 fi
 printenv HYPRLAND_INSTANCE_SIGNATURE &> /dev/null || command_fail 3
-if [ "$S_SETUP" -eq 0 ]; then
-	setup_hyprlock
-fi
-if [ "$S_DEFAULT" -eq 0 ]; then
-	default_selection
-fi
+setup_hyprlock
+staging
+default_selection
 if [ "$S_MOVED" -eq 0 ]; then
 	move_files
 fi

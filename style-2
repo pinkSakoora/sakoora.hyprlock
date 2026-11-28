@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-S_SIZEFILE="$S_PATH"/styles/style-2/sizes-hyprlock.sh
-S_SIZEFILECONF="$S_PATH"/styles/style-2/sizes-hyprlock.conf
+S_SIZEFILE="$S_TEMP/sakoora.hyprlock/style-2/sizes-hyprlock.sh"
+S_SIZEFILECONF="$S_TEMP/sakoora.hyprlock/style-2/sizes-hyprlock.conf"
 
 rm -f "$S_SIZEFILE" "$S_SIZEFILECONF"
 touch "$S_SIZEFILE" "$S_SIZEFILECONF"
@@ -55,5 +55,3 @@ echo "Setting up style-2 for your display resolution."
 	echo "cut_size_x=$((pw*2))"
 	echo "cut_size_y=$((pw*3/2))"
 } >> "$S_SIZEFILE"
-
-mv "$S_PATH"/styles/style-2 "$S_PATH"/to_move/sakoora.hyprlock/
